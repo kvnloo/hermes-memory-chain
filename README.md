@@ -14,9 +14,9 @@ Thanks to everyone in #143379 who shaped this:
 
 - **[@c0wb0yp0tat0](https://github.com/c0wb0yp0tat0)** for opening and driving the RFC, the read-restore fix ([#141876](https://github.com/NousResearch/hermes-agent/pull/141876)), and measuring the echo-leak family.
 - **[@xngg1021](https://github.com/xngg1021)** for the close-out plan: freeze the RFC, keep the floor in core, ship the rest as a standalone plugin.
-- **[@3oltan-seo](https://github.com/3oltan-seo)** for the field reads that named the echo sites.
-- **[@ZacharyThomasStone](https://github.com/ZacharyThomasStone)** for the redraft and the recency-window read.
-- **[@jfugalde](https://github.com/jfugalde)** for the original sanitize-filter fix.
+- **[@3oltan-seo](https://github.com/3oltan-seo)** for the live field data (the anchor-full symptom) and the field reads that named the write-path echo sites.
+- **[@ZacharyThomasStone](https://github.com/ZacharyThomasStone)** for asking that this be grounded in a real failing task, and for the cold reruns that checked the kits for flaws.
+- **[@jfugalde](https://github.com/jfugalde)** for hardening the restored `read` in #141876 and measuring the patch before anyone trusted it.
 
 The code builds on prior work by:
 
