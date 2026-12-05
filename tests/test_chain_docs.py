@@ -215,14 +215,14 @@ def test_anchor_lock_is_held_across_read_and_inventory(store, monkeypatch):
     import fcntl
     import os
     import sys
-    chain = sys.modules["memory_chain"].chain
+    chain = sys.modules["memory_chain"].chain_core
     assert _call(store, action="add", content="Notes: @doc:notes")["success"]
     assert _call(store, action="add", doc="notes", content="body")["success"]
     lock_path = str(MemoryStore._path_for("memory")) + ".lock"
     held_during_scan = []
-    real = chain._doc_stats
+    real = chain.doc_stats
 
-    def probe(name):
+    def probe(h, name):
         fd = os.open(lock_path, os.O_RDWR)
         try:
             try:
@@ -233,8 +233,8 @@ def test_anchor_lock_is_held_across_read_and_inventory(store, monkeypatch):
                 held_during_scan.append(True)
         finally:
             os.close(fd)
-        return real(name)
+        return real(h, name)
 
-    monkeypatch.setattr(chain, "_doc_stats", probe)
+    monkeypatch.setattr(chain, "doc_stats", probe)
     assert _call(store, action="read")["success"]
     assert held_during_scan == [True]

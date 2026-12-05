@@ -5,7 +5,7 @@ Needs the core memory hook bus + store-level veto seam (see ../core-seam).
 
 from __future__ import annotations
 
-from . import chain
+from . import hermes_adapter as chain
 
 
 def register(ctx) -> None:
