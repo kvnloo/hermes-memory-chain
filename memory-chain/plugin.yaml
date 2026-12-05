@@ -1,0 +1,10 @@
+name: memory-chain
+version: 0.1.0
+description: "Chain documents for the built-in memory: MEMORY.md anchors uncapped memories/docs/<name>.md files (@doc:), a prompt block listing them, and compaction stubs that point back at the doc to re-read. Needs the memory hook bus + store veto seam in core."
+author: "kvnloo"
+provides_hooks:
+  - memory_tool_call
+  - transform_memory_schema
+  - transform_memory_block
+  - transform_compaction_stub
+  - pre_tool_call

@@ -1,0 +1,26 @@
+From 703d9889ed87fa9c97c3904c0938f769da10a913 Mon Sep 17 00:00:00 2001
+From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:08:11 +0000
+Subject: [PATCH 3/7] fix(memory): list read in the unknown-action error (from
+ 57fcfc22 code hunk)
+
+---
+ tools/memory_tool.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index c741bae3..fffdddf0 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -284,7 +284,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
+     if action == "replace":
+         return _invalid(_REPLACE_REMOVED)
+     if action not in _STORE_ACTIONS:
+-        return _invalid(f"Unknown action '{action}'. Use: add, patch, remove")
++        return _invalid(f"Unknown action '{action}'. Use: add, patch, remove, read")
+     invalid = (_validate_single_op(store, action, target, content, old_text)
+                or _background_delete_gate(store, action, None, target, content, old_text)
+                or _apply_write_gate(store, action, target, content, old_text))
+-- 
+2.43.0
+

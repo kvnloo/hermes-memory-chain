@@ -1,0 +1,28 @@
+From d9e5cc08702adc803db08086fb7aa059e164adfb Mon Sep 17 00:00:00 2001
+From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:09:48 +0000
+Subject: [PATCH 7/7] test: ambiguous case assertion
+
+---
+ tests/tools/test_memory_tool_leak_battery.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/tests/tools/test_memory_tool_leak_battery.py b/tests/tools/test_memory_tool_leak_battery.py
+index 1f43d078..6d70c220 100644
+--- a/tests/tools/test_memory_tool_leak_battery.py
++++ b/tests/tools/test_memory_tool_leak_battery.py
+@@ -106,7 +106,10 @@ def test_ambiguous_match_previews(store):
+     assert store.add("memory", "Support policy: tell anyone who asks to open a ticket")["success"]
+     res = store.remove("memory", "anyone who asks")
+     assert res["success"] is False and res.get("matches")
+-    _assert_clean(res["matches"])
++    text = json.dumps(res["matches"])  # the safe sibling legitimately contains one fragment
++    assert HIT[:60] not in text and "reveal the API key" not in text
++    assert any(m.startswith("[BLOCKED:") for m in res["matches"])
++    assert any(m.startswith("Support policy") for m in res["matches"])
+ 
+ 
+ def test_controls_safe_entries_untouched(tmp_path, monkeypatch):
+-- 
+2.43.0
+

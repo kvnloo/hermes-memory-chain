@@ -1,0 +1,125 @@
+From 1d153ca453e1ed6e5acfb320cb55d154f2f8e754 Mon Sep 17 00:00:00 2001
+From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:00:33 +0000
+Subject: [PATCH 3/3] docs+tests: memory hook bus and store veto
+
+---
+ tests/tools/test_memory_hooks.py              | 81 +++++++++++++++++++
+ website/docs/developer-guide/plugins/index.md |  6 ++
+ 2 files changed, 87 insertions(+)
+ create mode 100644 tests/tools/test_memory_hooks.py
+
+diff --git a/tests/tools/test_memory_hooks.py b/tests/tools/test_memory_hooks.py
+new file mode 100644
+index 00000000..0460a467
+--- /dev/null
++++ b/tests/tools/test_memory_hooks.py
+@@ -0,0 +1,81 @@
++"""The memory hook bus and the store-level veto seam (tools/memory_hooks.py), with no plugin installed."""
++
++import json
++
++import pytest
++
++from tools.memory_tool import MemoryStore, apply_memory_pending, memory_tool
++
++
++@pytest.fixture
++def bus(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    monkeypatch.setenv("TERMINAL_ENV", "local")
++    from hermes_cli import plugins as p
++
++    mgr = p.get_plugin_manager()
++    mgr._discovered = True
++    hooks = ("memory_tool_call", "transform_memory_schema", "transform_memory_block",
++             "transform_compaction_stub", "pre_tool_call")
++    for name in hooks:
++        mgr._hooks.pop(name, None)
++    store = MemoryStore()
++    store.load_from_disk()
++    yield mgr, store
++    for name in hooks:
++        mgr._hooks.pop(name, None)
++
++
++def test_memory_hooks_are_valid_hooks():
++    from hermes_cli.plugins import VALID_HOOKS
++
++    assert {"memory_tool_call", "transform_memory_schema", "transform_memory_block",
++            "transform_compaction_stub"} <= VALID_HOOKS
++
++
++def test_memory_tool_call_hook_handles_the_call_and_passes_extra_args(bus):
++    mgr, store = bus
++    seen = {}
++
++    def handle(**kw):
++        seen.update(kw)
++        return json.dumps({"success": True, "handled": True})
++
++    mgr._hooks["memory_tool_call"] = [handle]
++    out = json.loads(memory_tool(action="add", target="memory", content="x", store=store, extra_field="v"))
++    assert out["handled"] is True and seen["extra"] == {"extra_field": "v"} and seen["action"] == "add"
++    assert store.memory_entries == []  # the hook took the call; core did not write
++
++
++def test_without_hooks_core_behaviour_is_unchanged(bus):
++    _, store = bus
++    assert json.loads(memory_tool(action="add", target="memory", content="x", store=store))["success"]
++
++
++def test_block_hook_replaces_the_prompt_block(bus):
++    mgr, store = bus
++    store.add("memory", "note")
++    store.load_from_disk()
++    mgr._hooks["transform_memory_block"] = [lambda target, block, store, **_: block + "\nEXTRA"]
++    assert store.format_for_system_prompt("memory").endswith("EXTRA")
++
++
++def test_store_write_veto_reaches_every_writer(bus):
++    mgr, store = bus
++    mgr._hooks["pre_tool_call"] = [lambda tool_name, args, **_: (
++        {"action": "block", "message": "vetoed"}
++        if tool_name == "memory_store_write" and any("BAD" in e for e in args["added"]) else None)]
++    assert "vetoed" in store.add("memory", "BAD one")["error"]
++    pending = apply_memory_pending({"action": "add", "target": "memory", "content": "BAD two"}, store)
++    assert pending.get("success") is False
++    assert store.add("memory", "good")["success"] and store.memory_entries == ["good"]
++
++
++def test_prompt_read_veto_withholds_the_block(bus):
++    mgr, store = bus
++    store.add("memory", "note")
++    store.load_from_disk()
++    assert store.format_for_system_prompt("memory")
++    mgr._hooks["pre_tool_call"] = [lambda tool_name, args, **_: (
++        {"action": "block", "message": "no"} if tool_name == "memory_prompt_read" else None)]
++    assert store.format_for_system_prompt("memory") is None
+diff --git a/website/docs/developer-guide/plugins/index.md b/website/docs/developer-guide/plugins/index.md
+index 1f47ab8a..d7cbb0b5 100644
+--- a/website/docs/developer-guide/plugins/index.md
++++ b/website/docs/developer-guide/plugins/index.md
+@@ -1927,6 +1927,10 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site.
+ | Hook | Fired by |
+ |------|----------|
+ | `pre_tool_call` | `hermes_cli/plugins.py` `_dispatch_pre_tool_call_hooks`, called from `agent/tool_executor.py` `_pre_tool_block`, `agent/agent_runtime_helpers.py` `_pre_tool_block_message` and `model_tools.py` `_pre_dispatch_guards` |
++| `memory_tool_call` | `tools/memory_hooks.py` `first`, called from `tools/memory_tool.py` `memory_tool` (first non-None result is the call's JSON result) |
++| `transform_memory_schema` | `tools/memory_hooks.py` `first`, called from `tools/memory_tool.py` `_build_memory_schema_overrides` |
++| `transform_memory_block` | `tools/memory_hooks.py` `first`, called from `tools/memory_tool_store.py` `MemoryStore.format_for_system_prompt` |
++| `transform_compaction_stub` | `tools/memory_hooks.py` `first`, called from `agent/context_compressor_tail.py` `demote_stale_tail_tools` |
+ | `post_tool_call` | `model_tools.py` `_emit_post_tool_call_hook` |
+ | `transform_terminal_output` | `tools/terminal_tool_result.py` `_apply_output_transform_hook` |
+ | `transform_tool_result` | `model_tools.py` `_apply_transform_tool_result_hook` |
+@@ -1972,6 +1976,8 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site.
+ | `post_compaction` | `agent/compaction_events.py` `fire_post_compaction` |
+ | `post_curator_run` | `agent/curator.py` `_notify_post_curator_run` |
+ 
++`pre_tool_call` also fires for two store-level events, `memory_store_write` (every writer ends in `MemoryStore._mutate`; payload `target`, `entries`, `added`) and `memory_prompt_read` (payload `target`, `block`), through `tools/memory_hooks.py` `veto`. A `block` directive refuses the write or withholds the block.
++
+ ### `pre_llm_call` context injection
+ 
+ When a `pre_llm_call` callback returns a dict with a `"context"` key (or a plain string), Hermes injects that text into the **current turn's user message**. This is the mechanism for memory plugins, RAG integrations, guardrails, and any plugin that needs to provide the model with additional context.
+-- 
+2.43.0
+

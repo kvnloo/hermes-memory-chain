@@ -1,0 +1,55 @@
+From f02c573a42e85cf38cc51c4a51632c12fa30aa94 Mon Sep 17 00:00:00 2001
+From: root <root@pve.attlocal.net>
+Date: Tue, 20 Oct 2026 01:14:52 -0400
+Subject: [PATCH 1/7] fix(memory): restore the read action (the 14-line
+ reversal of 56ee8a5cc6)
+
+The read action was removed in 56ee8a5cc6 (2026-02-19, 2 files, 3 insertions, 14 deletions). The compensation since: 106 commits and 6,275 lines of churn on the memory path, 10 open tickets, 53 comments. The 5,000+ lines did not fix the issue; 14 changes might be what it takes.
+
+This restores the read action at both layers: MemoryStore.read (the entries as stored on disk, read-only, with the usage percent), the dispatch arm (action=read returns the store read result), and the schema (the enum and the description list read again).
+
+This is a two-way door: simple to take back if it is not right, not worth the ledger if it is.
+---
+ tools/memory_tool.py       |  2 ++
+ tools/memory_tool_store.py | 12 ++++++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index 4de9814d..40e32b81 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -255,6 +255,8 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
+     target_error = _memory_target_error(store, target, operations)
+     if target_error is not None:
+         return "rejected", json.dumps(target_error)
++    if action == "read":
++        return _applied(store.read(target))
+     if operations:
+         if not isinstance(operations, list):
+             return _invalid("operations must be a list of {action, content?, old_text?} objects.")
+diff --git a/tools/memory_tool_store.py b/tools/memory_tool_store.py
+index 026759ac..a21129fc 100644
+--- a/tools/memory_tool_store.py
++++ b/tools/memory_tool_store.py
+@@ -402,6 +402,18 @@ class MemoryStore:
+             self._write_file(path, result[0])
+             return self._success_response(target, result[1], **extra_fields)
+ 
++    def read(self, target: str) -> dict[str, Any]:
++        """Entries of *target* as stored on disk (read-only: no gate, no drift guard, no write)."""
++        path = self._path_for(target)
++        raw, read_ok = self._read_raw_checked(path)
++        if not read_ok:
++            return _read_failed_error(path)
++        entries = list(dict.fromkeys(self._parse_entries(raw)))
++        self._set_entries(target, entries)
++        return {
++            "success": True, "target": target, "entries": entries,
++            "usage": self._usage_pct(target, self._char_count(target))}
++
+     def add(self, target: str, content: str) -> dict[str, Any]:
+         """Append a new entry. Returns error if it would exceed the char limit."""
+         content = content.strip()
+-- 
+2.43.0
+
