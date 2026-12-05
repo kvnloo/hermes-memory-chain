@@ -160,11 +160,19 @@ def _read_anchor(**call: Any) -> str:
     return json.dumps(resp, ensure_ascii=False)
 
 
+def _normalize(action: Optional[str], target: Optional[str], doc: Any, operations: Any) -> tuple[str, Optional[str]]:
+    """``(effective_target, effective_action)``: target defaults to 'memory'; ``doc`` without operations is a read."""
+    return (target or "memory"), (action or ("read" if doc and not operations else None))
+
+
 def on_memory_tool_call(*, action, target, content, old_text, new_text, operations, store, extra, **_):
     if _DELEGATING.get():
         return None
     doc = extra.get("doc")
-    if action == "read" or (action is None and not operations and doc):
+    # The agent's dispatch paths (registry + inline executor) forward an omitted target as None, and the prompt
+    # teaches memory(action="read", doc=...) and the bare {doc} shorthand: normalise before any comparison.
+    target, action = _normalize(action, target, doc, operations)
+    if action == "read":
         if operations is not None or not (doc or target == "memory"):
             return None  # core reports it
         if doc:
@@ -197,10 +205,16 @@ def on_memory_schema(*, description, parameters, **_):
         "TARGETS: 'user'",
         "CHAIN DOCS: MEMORY.md is an ANCHOR — an entry mentioning '@doc:<name>' chains the document "
         "memories/docs/<name>.md, which has NO char limit (the anchor's limit is the only budget injected into "
-        "the prompt). Read a chain doc with action='read', doc='<name>'; write one with target='memory' + "
+        "the prompt). Read a chain doc with action='read', doc='<name>' (target defaults to 'memory'); write one with "
         "doc='<name>' — writes are refused until MEMORY.md references it. Use chain docs for the long tail of "
         "dated notes and keep the anchor small.\n\nTARGETS: 'user'", 1)
     parameters = copy.deepcopy(parameters)
+    # The prompt teaches action='read', doc='<name>' with no target ('memory' is the default), so the schema must
+    # not make target mandatory for the model.
+    if required := [r for r in parameters.get("required", []) if r != "target"]:
+        parameters["required"] = required
+    else:
+        parameters.pop("required", None)
     parameters["properties"]["doc"] = {"type": "string", "description": "Optional MEMORY.md chain document name."}
     return {"description": description, "parameters": parameters}
 
@@ -222,7 +236,9 @@ def on_memory_block(*, target, block, store, **_):
 def on_compaction_stub(*, tool_name, tool_args, stub, content, **_):
     if tool_name not in ("", "memory") or not tool_args or "success\": false" in content[:80].lower():
         return None
-    if tool_args.get("action") == "read" and tool_args.get("target") == "memory" and tool_args.get("operations") is None:
+    target, action = _normalize(tool_args.get("action"), tool_args.get("target"), tool_args.get("doc"),
+                                tool_args.get("operations"))
+    if action == "read" and target == "memory" and not tool_args.get("operations"):
         if doc := doc_name(tool_args.get("doc")):
             head = stub.split(" Recover with")[0].rstrip("]")
             head += "" if head.endswith(".") else "."
