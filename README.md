@@ -78,7 +78,7 @@ The 3 contract failures: 2 are `test_prompt_surface` (its child process crashes 
 
 ## Known issues / status
 
-- **Core `_scrub_withheld` prefix floor (xngg1021's catch 3): not fixed here, being fixed in core.** `head = value[:-3]` with no minimum length can mask a short benign note ending in `...` when it prefixes a blocked entry. The fix (require `len(head) >= 80`, matching `_locate`'s preview width) belongs to the `floor-141876` series, not this plugin.
+- **Core `_scrub_withheld` prefix floor (xngg1021's catch 3): fixed in core, not here.** A short benign note ending in `...` could be masked when it prefixed a blocked entry. The fix (require `len(head) >= 80`, matching `_locate`'s preview width) is on the core floor branch with a regression test; it ships with the `floor-141876` series, not this plugin.
 - Doc writes still run on the host's own store engine (the adapter subclasses the host's store class for them), so `chain_core.py` takes no atomic-write callback; reads, the inventory, gating, schema, block and stub logic are host-independent.
 - `hermes plugins install <repo>` is untested. CI (`ci/ci.yml`) is not active yet.
 
@@ -91,6 +91,7 @@ Thanks to everyone in #143379 who shaped this:
 - **[@3oltan-seo](https://github.com/3oltan-seo)** for the live field data (the anchor-full symptom) and the field reads that named the write-path echo sites.
 - **[@ZacharyThomasStone](https://github.com/ZacharyThomasStone)** for asking that this be grounded in a real failing task, and for the cold reruns that checked the kits for flaws.
 - **[@jfugalde](https://github.com/jfugalde)** for hardening the restored `read` in #141876 and measuring the patch before anyone trusted it.
+- **[@binhnt92](https://github.com/binhnt92)** for first flagging the `read` gap ([#11548](https://github.com/NousResearch/hermes-agent/pull/11548#issuecomment-4267733115)), which started the digging.
 
 The code builds on prior work by:
 
