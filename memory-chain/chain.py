@@ -4,6 +4,7 @@ filenames, so a doc cannot escape the memories dir. Writes to an unreferenced do
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import copy
 import json
@@ -142,21 +143,48 @@ def _read_doc(target: str, doc: str) -> str:
         "usage": f"{len(ENTRY_DELIMITER.join(entries)):,} chars (chain doc — uncapped)"}, ensure_ascii=False)
 
 
+class _HeldAnchorView(MemoryStore):
+    """The caller's store, seen while the anchor lock is ALREADY held (flock is not re-entrant across file
+    descriptors): the anchor's own lock becomes a no-op, other paths lock normally, and the raw anchor text core
+    reads is captured, so the chain inventory comes from the very snapshot core returned, unmasked."""
+
+    def __init__(self, parent: MemoryStore):  # noqa: super().__init__ deliberately skipped: share parent state
+        self.__dict__.update(parent.__dict__)
+        self.anchor_raw: Optional[str] = None
+
+    def _file_lock(self, path):  # type: ignore[override]
+        if path == _anchor_path():
+            return contextlib.nullcontext()
+        return MemoryStore._file_lock(path)
+
+    def _read_raw_checked(self, path):  # type: ignore[override]
+        raw, ok = MemoryStore._read_raw_checked(path)
+        if path == _anchor_path() and ok:
+            self.anchor_raw = raw
+        return raw, ok
+
+
 def _read_anchor(**call: Any) -> str:
-    """Core's own ``read`` of the anchor, plus the chain inventory taken from the SAME snapshot core returned."""
+    """Core's own ``read`` of the anchor plus the chain inventory, all under ONE hold of the anchor lock.
+    Referenced doc names come from the RAW anchor entries (a ``[BLOCKED]``-masked entry still references its
+    doc); the returned entries stay masked."""
     from tools.memory_tool import memory_tool
-    token = _DELEGATING.set(True)
-    try:
-        raw = memory_tool(**call)
-    finally:
-        _DELEGATING.reset(token)
-    resp = json.loads(raw)
-    if not resp.get("success") or call.get("target") != "memory":
-        return raw
-    names = chain_doc_names(list(resp.get("entries") or []))
-    resp["chain_docs"] = [_doc_stats(n) for n in names]
-    if orphans := _orphans(set(names)):
-        resp["orphan_docs"] = [_doc_stats(n) for n in orphans]
+    if call.get("target") != "memory":
+        return memory_tool(**call)
+    with MemoryStore._file_lock(_anchor_path()):
+        view = _HeldAnchorView(call["store"])
+        token = _DELEGATING.set(True)
+        try:
+            raw = memory_tool(**{**call, "store": view})
+        finally:
+            _DELEGATING.reset(token)
+        resp = json.loads(raw)
+        if not resp.get("success") or view.anchor_raw is None:
+            return raw
+        names = chain_doc_names(MemoryStore._parse_entries(view.anchor_raw))
+        resp["chain_docs"] = [_doc_stats(n) for n in names]
+        if orphans := _orphans(set(names)):
+            resp["orphan_docs"] = [_doc_stats(n) for n in orphans]
     return json.dumps(resp, ensure_ascii=False)
 
 
