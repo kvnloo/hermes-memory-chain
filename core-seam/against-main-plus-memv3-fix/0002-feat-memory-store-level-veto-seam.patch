@@ -1,7 +1,7 @@
-From 3451a23f403419a7362161880f2e4f19361de696 Mon Sep 17 00:00:00 2001
+From e4bb13e113c356a6784099f7efdb949f04b69723 Mon Sep 17 00:00:00 2001
 From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 23:54:03 +0000
-Subject: [PATCH 2/3] feat(memory): store-level veto seam
+Subject: [PATCH 2/5] feat(memory): store-level veto seam
 
 ---
  tools/memory_hooks.py      | 8 ++++++++
@@ -50,5 +50,5 @@ index 600d5981..0fbce381 100644
      def _success_response(self, target: str, message: str | None = None, **extra) -> dict[str, Any]:
          """TERMINAL and WITHOUT the entries list: echoing entries invites the model to
 -- 
-2.43.0
+2.54.0 (Apple Git-157)
 

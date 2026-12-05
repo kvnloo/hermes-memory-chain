@@ -1,0 +1,108 @@
+From fc23aa92c5466218e5009945f7e9837f3cbeada0 Mon Sep 17 00:00:00 2001
+From: Kevin Rajan <kvnloo@proton.me>
+Date: Fri, 4 Dec 2026 19:49:52 -0600
+Subject: [PATCH 4/5] feat(memory): record builtin telemetry for plugin-handled
+ memory calls
+
+memory_tool returned a memory_tool_call hook's result before
+record_builtin_memory_call, so plugin-handled reads and refusals were missing
+from the shared metrics denominator. Record the outcome for them too, once per
+outermost call (a hook that re-enters memory_tool does not double count).
+
+Review catch 4 from xngg1021 on NousResearch/hermes-agent#143379.
+---
+ tests/tools/test_memory_hooks.py | 29 +++++++++++++++++++++++++++++
+ tools/memory_tool.py             | 32 ++++++++++++++++++++++++--------
+ 2 files changed, 53 insertions(+), 8 deletions(-)
+
+diff --git a/tests/tools/test_memory_hooks.py b/tests/tools/test_memory_hooks.py
+index 0460a467..c43c5563 100644
+--- a/tests/tools/test_memory_hooks.py
++++ b/tests/tools/test_memory_hooks.py
+@@ -79,3 +79,32 @@ def test_prompt_read_veto_withholds_the_block(bus):
+     mgr._hooks["pre_tool_call"] = [lambda tool_name, args, **_: (
+         {"action": "block", "message": "no"} if tool_name == "memory_prompt_read" else None)]
+     assert store.format_for_system_prompt("memory") is None
++
++
++def _spy(monkeypatch):
++    calls = []
++    monkeypatch.setattr("hermes_cli.observability.shared_metrics_loop.record_builtin_memory_call",
++                        lambda action, operations, *, outcome, failure_class="unknown": calls.append(
++                            (action, outcome, failure_class)))
++    return calls
++
++
++def test_plugin_handled_calls_are_recorded_in_builtin_telemetry(bus, monkeypatch):
++    """The early return for a handled call used to skip record_builtin_memory_call (xngg1021)."""
++    mgr, store = bus
++    calls = _spy(monkeypatch)
++    mgr._hooks["memory_tool_call"] = [lambda **kw: json.dumps({"success": True})]
++    memory_tool(action="read", target="memory", store=store)
++    mgr._hooks["memory_tool_call"] = [lambda **kw: json.dumps({"success": False, "error": "refused"})]
++    memory_tool(action="add", target="memory", content="x", store=store)
++    assert calls == [("read", "success", "none"), ("add", "failed", "other")]
++
++
++def test_a_hook_that_re_enters_memory_tool_is_recorded_once(bus, monkeypatch):
++    mgr, store = bus
++    calls = _spy(monkeypatch)
++    mgr._hooks["memory_tool_call"] = [
++        lambda **kw: None if kw["extra"].get("inner") else memory_tool(
++            action="add", target="memory", content="x", store=kw["store"], inner=True)]
++    assert json.loads(memory_tool(action="add", target="memory", content="x", store=store))["success"]
++    assert calls == [("add", "success", "none")]
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index 1c8f2d7b..da8d9d6b 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -227,22 +227,38 @@ def memory_tool(action: str | None = None, target: str = "memory", content: str
+     aliases ``content``."""
+     if store is None:
+         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
+-    from tools import memory_hooks
+-    if (handled := memory_hooks.first(
+-            "memory_tool_call", action=action, target=target, content=content, old_text=old_text, new_text=new_text,
+-            operations=operations, store=store, extra=extra)) is not None:
+-        return handled
++    nested = _IN_MEMORY_TOOL.get()  # a plugin hook re-entering memory_tool: the outermost call records once
++    entered = _IN_MEMORY_TOOL.set(True)
+     token = FAILURE_CLASS.set("other")
+     try:
+-        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
++        from tools import memory_hooks
++        if (handled := memory_hooks.first(
++                "memory_tool_call", action=action, target=target, content=content, old_text=old_text,
++                new_text=new_text, operations=operations, store=store, extra=extra)) is not None:
++            outcome, result = _handled_outcome(handled), handled
++        else:
++            outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
+     finally:
+         FAILURE_CLASS.reset(token)
+-    from hermes_cli.observability.shared_metrics_loop import record_builtin_memory_call
+-    record_builtin_memory_call(action, operations, outcome=outcome, failure_class=failure_class)
++        _IN_MEMORY_TOOL.reset(entered)
++    if not nested:
++        from hermes_cli.observability.shared_metrics_loop import record_builtin_memory_call
++        record_builtin_memory_call(action, operations, outcome=outcome, failure_class=failure_class)
+     return result
+ 
+ 
++_IN_MEMORY_TOOL: ContextVar[bool] = ContextVar("in_memory_tool", default=False)
++
++
++def _handled_outcome(handled: Any) -> str:
++    """Telemetry outcome of a result a ``memory_tool_call`` plugin returned in place of the built-in path."""
++    try:
++        return "success" if json.loads(handled).get("success") else "failed"
++    except (TypeError, ValueError, AttributeError):
++        return "failed"
++
++
+ def _applied(result: dict[str, Any]) -> tuple[str, str]:
+     return ("success" if result.get("success") else "failed"), json.dumps(result, ensure_ascii=False)
+ 
+-- 
+2.54.0 (Apple Git-157)
+

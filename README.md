@@ -2,7 +2,7 @@
 
 A [Hermes Agent](https://github.com/NousResearch/hermes-agent) memory plugin: `@doc:` chain docs, a memory prompt block, and compaction stubs that carry provenance pointers (which doc to re-read, and how) instead of a fixed recency window.
 
-> **Status:** v0.1, tested (numbers below). **The plugin needs a small change in Hermes core**: a memory hook bus plus a store-level write veto (61 lines added, 4 removed, in 6 files). That change is not in upstream Hermes yet. Until it lands, install it from [`core-seam/`](core-seam/) or the plugin will not do anything.
+> **Status:** v0.1, tested (numbers below). **The plugin needs a small change in Hermes core**: a memory hook bus plus a store-level write veto (94 lines added, 7 removed, in 6 files). That change is not in upstream Hermes yet. Until it lands, install it from [`core-seam/`](core-seam/) or the plugin will not do anything.
 
 ## Where this came from
 
@@ -13,6 +13,7 @@ This plugin came out of the memory RFC discussion in **[NousResearch/hermes-agen
 - `@doc:<name>` in `MEMORY.md` chains an uncapped child doc at `memories/docs/<name>.md`; the tool reaches it with `target='memory'` + `doc='<name>'`.
 - `transform_memory_schema` advertises `doc`; `transform_memory_block` builds the prompt block (anchor plus a doc listing, never doc bodies); `transform_compaction_stub` writes compaction stubs that name the doc and the call to re-read it.
 - A `pre_tool_call` subscriber on the store-level veto refuses an anchor write that makes two `@doc:` names differ only by case.
+- Layout: `memory-chain/chain_core.py` is pure stdlib (zero `tools.*` / `approval.*` / `hermes_*` imports; the scanner, lock and store engine arrive as a `Host` of callbacks), so another harness can reuse it; `memory-chain/hermes_adapter.py` is the thin Hermes wrapper, wired from the seam's `host` services. `hermes plugins validate` on `memory-chain/`: 0 warnings.
 - It does **not** carry its own `read`. Core `read` comes from [#141876](https://github.com/NousResearch/hermes-agent/pull/141876); the plugin only adds the chain inventory to a core anchor read.
 
 ## Requirements: the core seam
@@ -31,7 +32,7 @@ git am /path/to/hermes-memory-chain/core-seam/<dir>/*.patch
 # tested configuration: floor-141876/*.patch, then against-main-plus-memv3-fix/*.patch
 ```
 
-Size against main: `tools/memory_hooks.py` +20, `tools/memory_tool.py` +13/-3, `tools/memory_tool_store.py` +9/-1, `agent/context_compressor_tail.py` +14, `hermes_cli/plugins.py` +4, `agent/inline_tool_executors.py` +1: **+61/-4** of code, plus +81 test lines and +6 docs lines. The hooks it adds are `memory_tool_call`, `transform_memory_schema`, `transform_memory_block`, `transform_compaction_stub`, and two `pre_tool_call` events, `memory_store_write` and `memory_prompt_read`.
+Size against main: `tools/memory_hooks.py` +33, `tools/memory_tool.py` +33/-6, `tools/memory_tool_store.py` +9/-1, `agent/context_compressor_tail.py` +14, `hermes_cli/plugins.py` +4, `agent/inline_tool_executors.py` +1: **+94/-7** of code (5 patches per series), plus +124 test lines and +6 docs lines. The hooks it adds are `memory_tool_call`, `transform_memory_schema`, `transform_memory_block`, `transform_compaction_stub`, and two `pre_tool_call` events, `memory_store_write` and `memory_prompt_read`.
 
 ## Install
 
@@ -62,22 +63,31 @@ pip install -e '.[dev]'
 HERMES_AGENT_DIR=$PWD python -m pytest /path/to/hermes-memory-chain/tests -q
 ```
 
-Measured on a Boat box, upstream main `f7373501` + `memv3-fix` + the core seam + this plugin (no LLM calls):
+Measured on one macOS box, Python 3.14, upstream main `f7373501` + `memv3-fix` + the core seam (5 patches) + this plugin (no LLM calls):
 
 | run | result |
 |---|---|
-| this repo's `tests/` | 29 passed |
-| 138-test contract (`test_lean_memory_substrate`, `test_memory_chain_docs`, `test_memory_tool`, `test_memory_tool_schema`, `test_compaction_offload`, `test_prompt_surface`), plugin active | 138 passed, 0 failed |
-| core memory + plugin-loader tests, **no plugin** (`test_memory_tool`, `_schema`, `_leak_battery`, `test_memory_hooks`, `test_compaction_offload`, `test_prompt_surface`, `hermes_cli/test_plugins`) | 221 passed |
+| this repo's `tests/` (includes `test_live_dispatch.py`: registry + inline-executor dispatch, `target` absent) | 47 passed |
+| 138-test contract (`test_lean_memory_substrate`, `test_memory_chain_docs`, `test_memory_tool`, `test_memory_tool_schema`, `test_compaction_offload`, `test_prompt_surface`), plugin active | 134 passed, 3 failed, 1 skipped (same 3 failures before these changes, see below) |
+| core memory + plugin-loader tests, **no plugin** (`test_memory_tool`, `_schema`, `_leak_battery`, `test_memory_hooks`, `test_compaction_offload`, `test_prompt_surface`, `hermes_cli/test_plugins`) | 221 passed, 2 failed, 1 skipped |
+| `hermes plugins validate` (`validate_plugin_dir`) on `memory-chain/` | 0 warnings (was 1 warning: 7 catalog-rule-9 private-import notices) |
+
+The 3 contract failures: 2 are `test_prompt_surface` (its child process crashes with `No module named '_sysconfigdata__linux_darwin'` in this uv-built Python 3.14, an environment problem, not the plugin), and 1 is `test_memory_tool_schema::test_each_memory_field_is_advertised_once...`, which asserts `doc` in the static `MEMORY_SCHEMA` (the plugin adds it through the `transform_memory_schema` hook, so it never appears there). The earlier "138 passed" figure was not reproduced here.
 
 `test_without_the_plugin_doc_is_inert_and_core_read_works` asserts core `read` still works with the plugin absent. The CI workflow is at [`ci/ci.yml`](ci/ci.yml) (move it to `.github/workflows/ci.yml`; the token used to open this PR cannot push workflow files). It re-runs this repo's tests against a fresh upstream checkout with the seam applied. See [`PLUGIN.md`](PLUGIN.md) for the run notes.
+
+## Known issues / status
+
+- **Core `_scrub_withheld` prefix floor (xngg1021's catch 3): not fixed here, being fixed in core.** `head = value[:-3]` with no minimum length can mask a short benign note ending in `...` when it prefixes a blocked entry. The fix (require `len(head) >= 80`, matching `_locate`'s preview width) belongs to the `floor-141876` series, not this plugin.
+- Doc writes still run on the host's own store engine (the adapter subclasses the host's store class for them), so `chain_core.py` takes no atomic-write callback; reads, the inventory, gating, schema, block and stub logic are host-independent.
+- `hermes plugins install <repo>` is untested. CI (`ci/ci.yml`) is not active yet.
 
 ## Credits and inspiration
 
 Thanks to everyone in #143379 who shaped this:
 
 - **[@c0wb0yp0tat0](https://github.com/c0wb0yp0tat0)** for opening and driving the RFC, the read-restore fix ([#141876](https://github.com/NousResearch/hermes-agent/pull/141876)), and measuring the echo-leak family.
-- **[@xngg1021](https://github.com/xngg1021)** for the close-out plan: freeze the RFC, keep the floor in core, ship the rest as a standalone plugin.
+- **[@xngg1021](https://github.com/xngg1021)** for the close-out plan (freeze the RFC, keep the floor in core, ship the rest as a standalone plugin) and for the five catches from running `port/v0.1` locally: `target` handling and compaction stubs, the anchor lock window and false orphans, the `_scrub_withheld` prefix floor, built-in telemetry, and the pure-core/adapter split. Fixes for 1, 2, 4 and 5 are in this branch.
 - **[@3oltan-seo](https://github.com/3oltan-seo)** for the live field data (the anchor-full symptom) and the field reads that named the write-path echo sites.
 - **[@ZacharyThomasStone](https://github.com/ZacharyThomasStone)** for asking that this be grounded in a real failing task, and for the cold reruns that checked the kits for flaws.
 - **[@jfugalde](https://github.com/jfugalde)** for hardening the restored `read` in #141876 and measuring the patch before anyone trusted it.

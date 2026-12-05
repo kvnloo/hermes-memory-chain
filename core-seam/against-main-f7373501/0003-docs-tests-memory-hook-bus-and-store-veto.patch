@@ -1,7 +1,7 @@
-From 42f807716fd1f00e664c4985b4fdd4a98fc14caa Mon Sep 17 00:00:00 2001
+From e4710a218277bd872dffce04b6e769556f91594f Mon Sep 17 00:00:00 2001
 From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 00:00:33 +0000
-Subject: [PATCH 3/3] docs+tests: memory hook bus and store veto
+Subject: [PATCH 3/5] docs+tests: memory hook bus and store veto
 
 ---
  tests/tools/test_memory_hooks.py              | 81 +++++++++++++++++++
@@ -121,5 +121,5 @@ index 1f47ab8a..d7cbb0b5 100644
  
  When a `pre_llm_call` callback returns a dict with a `"context"` key (or a plain string), Hermes injects that text into the **current turn's user message**. This is the mechanism for memory plugins, RAG integrations, guardrails, and any plugin that needs to provide the model with additional context.
 -- 
-2.43.0
+2.54.0 (Apple Git-157)
 
