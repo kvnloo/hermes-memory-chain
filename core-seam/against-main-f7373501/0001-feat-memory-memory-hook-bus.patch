@@ -1,0 +1,167 @@
+From 1dce27d617a919c64d3b6972de773cf3b2f75395 Mon Sep 17 00:00:00 2001
+From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 23:53:59 +0000
+Subject: [PATCH 1/5] feat(memory): memory hook bus
+
+---
+ agent/context_compressor_tail.py | 14 ++++++++++++++
+ agent/inline_tool_executors.py   |  1 +
+ hermes_cli/plugins.py            |  4 ++++
+ tools/memory_hooks.py            | 12 ++++++++++++
+ tools/memory_tool.py             | 16 +++++++++++++---
+ tools/memory_tool_store.py       |  5 ++++-
+ 6 files changed, 48 insertions(+), 4 deletions(-)
+ create mode 100644 tools/memory_hooks.py
+
+diff --git a/agent/context_compressor_tail.py b/agent/context_compressor_tail.py
+index 354934fd..0531910f 100644
+--- a/agent/context_compressor_tail.py
++++ b/agent/context_compressor_tail.py
+@@ -72,6 +72,14 @@ def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str
+     return names
+ 
+ 
++def _tool_calls_by_id(messages: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
++    """``tool_call_id -> parsed arguments`` for every assistant tool call, so a plugin can name what a stub replaced."""
++    from agent.context_compressor import _json_dict, _tc_get
++
++    return {str(_tc_get(tc, "id") or ""): _json_dict(_tc_get(_tc_get(tc, "function", {}), "arguments"))
++            for msg in messages if msg.get("role") == "assistant" for tc in msg.get("tool_calls") or []}
++
++
+ def demote_stale_tail_tools(
+     messages: list[dict[str, Any]], tail_start: int, session_id: str,
+ ) -> tuple[list[dict[str, Any]], int]:
+@@ -96,6 +104,7 @@ def demote_stale_tail_tools(
+     result = list(messages)
+     demoted = 0
+     skills: dict[str, str] | None = None
++    calls: dict[str, dict[str, Any]] | None = None
+     for i in range(tail_start, len(messages)):
+         msg = messages[i]
+         content = msg.get("content")
+@@ -104,6 +113,11 @@ def demote_stale_tail_tools(
+         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
+             continue
+         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
++        call_id = str(msg.get("tool_call_id") or "")
++        calls = _tool_calls_by_id(messages) if calls is None else calls
++        from tools import memory_hooks
++        stub = memory_hooks.first("transform_compaction_stub", tool_name=msg.get("tool_name") or "",
++                                  tool_args=calls.get(call_id), stub=stub, content=content) or stub
+         skills = skill_view_names_by_call_id(messages) if skills is None else skills
+         if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
+             stub += " " + _skill_pruned_marker(skill)
+diff --git a/agent/inline_tool_executors.py b/agent/inline_tool_executors.py
+index c1efb94b..0d7781d1 100644
+--- a/agent/inline_tool_executors.py
++++ b/agent/inline_tool_executors.py
+@@ -152,6 +152,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
+             ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
+         ),
+         store=agent._memory_store,
++        **{k: v for k, v in args.items() if k not in ("action", "target", "content", "old_text", "new_text", "operations")},
+     )
+     # Mirror built-in memory writes to external providers; gating lives in
+     # MemoryManager.notify_memory_tool_write.
+diff --git a/hermes_cli/plugins.py b/hermes_cli/plugins.py
+index 368ea106..896df0e7 100644
+--- a/hermes_cli/plugins.py
++++ b/hermes_cli/plugins.py
+@@ -112,6 +112,10 @@ _install_plugin_debug_handler()
+ # The function that fires each name is listed in website/docs/developer-guide/plugins/index.md
+ # ("Where each hook fires"); add a row there when you add a hook.
+ VALID_HOOKS: set[str] = {
++    # Memory seams (tools/memory_hooks.py); first non-None wins. memory_tool_call -> JSON result string for a
++    # memory(...) call the plugin handles; transform_memory_schema -> {"description","parameters"};
++    # transform_memory_block -> replacement prompt block; transform_compaction_stub -> replacement stub text.
++    "memory_tool_call", "transform_memory_schema", "transform_memory_block", "transform_compaction_stub",
+     "pre_tool_call", "post_tool_call", "transform_terminal_output", "transform_tool_result",
+     # transform_llm_output: return a replacement string (first non-None wins) or None.
+     "transform_llm_output", "pre_llm_call", "post_llm_call",
+diff --git a/tools/memory_hooks.py b/tools/memory_hooks.py
+new file mode 100644
+index 00000000..cd72d6c5
+--- /dev/null
++++ b/tools/memory_hooks.py
+@@ -0,0 +1,12 @@
++"""Plugin seams for the built-in memory tool: one place that fires them, one upward import."""
++
++from __future__ import annotations
++
++from typing import Any
++
++
++def first(hook: str, **kwargs: Any) -> Any:
++    """First non-None plugin result for *hook*, else None (hooks: ``memory_tool_call``,
++    ``transform_memory_schema``, ``transform_memory_block``, ``transform_compaction_stub``)."""
++    from hermes_cli.plugins import invoke_hook
++    return next(iter(invoke_hook(hook, **kwargs)), None)
+diff --git a/tools/memory_tool.py b/tools/memory_tool.py
+index 4de9814d..1c8f2d7b 100644
+--- a/tools/memory_tool.py
++++ b/tools/memory_tool.py
+@@ -221,12 +221,17 @@ def _background_delete_gate(store, action, operations, target="memory", content=
+ 
+ def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
+                 new_text: str | None = None, operations: Optional[list[dict[str, Any]]] = None,
+-                store: Optional[MemoryStore] = None) -> str:
++                store: Optional[MemoryStore] = None, **extra: Any) -> str:
+     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
+     or batch (``operations``, atomic against the final budget). ``new_text``
+     aliases ``content``."""
+     if store is None:
+         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
++    from tools import memory_hooks
++    if (handled := memory_hooks.first(
++            "memory_tool_call", action=action, target=target, content=content, old_text=old_text, new_text=new_text,
++            operations=operations, store=store, extra=extra)) is not None:
++        return handled
+     token = FAILURE_CLASS.set("other")
+     try:
+         outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+@@ -463,18 +468,23 @@ def _build_memory_schema_overrides() -> dict[str, Any]:
+         description = description.replace(
+             "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
+             "notes (environment, conventions, tool quirks, lessons).", replacement)
+-    return {"description": description, "parameters": parameters}
++    from tools import memory_hooks
++    overrides = {"description": description, "parameters": parameters}
++    return memory_hooks.first("transform_memory_schema", **copy.deepcopy(overrides)) or overrides
+ 
+ 
+ from tools.registry import registry, tool_error
+ 
++_CORE_ARGS = frozenset({"action", "target", "content", "old_text", "new_text", "operations"})
++
+ registry.register(
+     name="memory",
+     toolset="memory",
+     schema=MEMORY_SCHEMA,
+     handler=lambda args, **kw: memory_tool(
+         action=args.get("action", ""), target=args.get("target"), store=kw.get("store"),
+-        **{k: args.get(k) for k in ("content", "old_text", "new_text", "operations")}),
++        **{k: args.get(k) for k in ("content", "old_text", "new_text", "operations")},
++        **{k: v for k, v in args.items() if k not in _CORE_ARGS}),
+     check_fn=check_memory_requirements,
+     emoji="🧠",
+     # Flat single-op shape from old transcripts; memory_tool words its own missing-field errors.
+diff --git a/tools/memory_tool_store.py b/tools/memory_tool_store.py
+index 026759ac..e839b530 100644
+--- a/tools/memory_tool_store.py
++++ b/tools/memory_tool_store.py
+@@ -657,7 +657,10 @@ class MemoryStore:
+     def format_for_system_prompt(self, target: str) -> Optional[str]:
+         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch
+         it, preserving the prefix cache); None if empty."""
+-        return self._system_prompt_snapshot.get(target, "") or None
++        from tools import memory_hooks
++        block = self._system_prompt_snapshot.get(target, "")
++        hooked = memory_hooks.first("transform_memory_block", target=target, block=block, store=self)
++        return (hooked if isinstance(hooked, str) else block) or None
+ 
+     def _success_response(self, target: str, message: str | None = None, **extra) -> dict[str, Any]:
+         """TERMINAL and WITHOUT the entries list: echoing entries invites the model to
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,54 @@
+From e4bb13e113c356a6784099f7efdb949f04b69723 Mon Sep 17 00:00:00 2001
+From: Kevin Rajan <7121943+kvnloo@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 23:54:03 +0000
+Subject: [PATCH 2/5] feat(memory): store-level veto seam
+
+---
+ tools/memory_hooks.py      | 8 ++++++++
+ tools/memory_tool_store.py | 7 ++++++-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/tools/memory_hooks.py b/tools/memory_hooks.py
+index cd72d6c5..2f2ea2dc 100644
+--- a/tools/memory_hooks.py
++++ b/tools/memory_hooks.py
+@@ -10,3 +10,11 @@ def first(hook: str, **kwargs: Any) -> Any:
+     ``transform_memory_schema``, ``transform_memory_block``, ``transform_compaction_stub``)."""
+     from hermes_cli.plugins import invoke_hook
+     return next(iter(invoke_hook(hook, **kwargs)), None)
++
++
++def veto(event: str, target: str, **args: Any) -> str | None:
++    """Block message when a ``pre_tool_call`` plugin vetoes a store-level access, else None.
++    Events: ``memory_store_write`` (every writer ends in ``MemoryStore._mutate``: the tool,
++    ``_mutate_memory``, ``apply_memory_pending``) and ``memory_prompt_read``."""
++    from hermes_cli.plugins import resolve_pre_tool_block
++    return resolve_pre_tool_block(event, {"target": target, **args})
+diff --git a/tools/memory_tool_store.py b/tools/memory_tool_store.py
+index 600d5981..0fbce381 100644
+--- a/tools/memory_tool_store.py
++++ b/tools/memory_tool_store.py
+@@ -443,6 +443,10 @@ class MemoryStore:
+                 # Chokepoint 1: error fields leaving _locate / batch ops. A success dict here is a
+                 # read-only pin (resolve_*), consumed internally and never shown to the model.
+                 return result if result.get("success") else _scrub_withheld(result, withheld)
++            from tools import memory_hooks
++            if (veto := memory_hooks.veto("memory_store_write", target, entries=result[0],
++                                          added=[e for e in result[0] if e not in before])) is not None:
++                return _error(veto, "gate_refused")
+             extra_fields = dict(result[2]) if len(result) > 2 else {}
+             # Chokepoint 2: success echoes (removed/replaced/patched entry) through the same filter.
+             extra_fields = _scrub_withheld(extra_fields, withheld)
+@@ -750,7 +754,8 @@ class MemoryStore:
+         from tools import memory_hooks
+         block = self._system_prompt_snapshot.get(target, "")
+         hooked = memory_hooks.first("transform_memory_block", target=target, block=block, store=self)
+-        return (hooked if isinstance(hooked, str) else block) or None
++        block = (hooked if isinstance(hooked, str) else block) or None
++        return None if block and memory_hooks.veto("memory_prompt_read", target, block=block) else block
+ 
+     def _success_response(self, target: str, message: str | None = None, **extra) -> dict[str, Any]:
+         """TERMINAL and WITHOUT the entries list: echoing entries invites the model to
+-- 
+2.54.0 (Apple Git-157)
+
